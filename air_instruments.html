@@ -1,0 +1,89 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Air Instruments</title>
+<script src="https://cdn.jsdelivr.net/npm/@mediapipe/hands/hands.js"></script>
+<style>
+*{box-sizing:border-box;margin:0;padding:0}
+body{width:100vw;height:100dvh;overflow:hidden;background:#070707;color:#fff;font-family:"Courier New",monospace}
+#video,#canvas{position:fixed;inset:0;width:100%;height:100%;object-fit:cover}
+#video{transform:scaleX(-1);filter:brightness(.43) contrast(1.15)}
+#canvas{z-index:2;pointer-events:none}
+.title{position:fixed;z-index:5;top:25px;left:30px;font-size:clamp(14px,2vw,22px);letter-spacing:3px}
+.status{position:fixed;z-index:5;right:30px;top:29px;font-size:11px;letter-spacing:2px;color:#d0c1a8}
+#selector{position:fixed;z-index:6;left:50%;top:16%;transform:translateX(-50%);display:flex;gap:clamp(10px,2vw,25px);width:min(94vw,850px);justify-content:center}
+.instrument{width:31%;min-height:115px;border:1px solid #777;background:rgba(8,8,8,.66);backdrop-filter:blur(8px);display:flex;flex-direction:column;align-items:center;justify-content:center;gap:9px;transition:.2s;position:relative}
+.instrument .symbol{font-size:clamp(25px,4vw,42px)}
+.instrument .name{font-size:clamp(11px,1.5vw,15px);letter-spacing:3px}
+.instrument .hint{font-size:9px;color:#aaa;letter-spacing:1px}
+.instrument.active{border-color:#e8c58f;box-shadow:0 0 24px #d7a96b44;background:rgba(64,45,25,.55)}
+.instrument.hover{border-color:#fff;box-shadow:0 0 28px #fff5}a
+#startScreen{position:fixed;z-index:10;inset:0;background:#070707;display:flex;align-items:center;justify-content:center;flex-direction:column;gap:22px;text-align:center}
+#startScreen h1{font-size:clamp(20px,4vw,42px);font-weight:400;letter-spacing:5px}
+#startScreen p{color:#aaa;font-size:12px;letter-spacing:1px}
+button{background:transparent;color:#fff;border:1px solid #a78b63;padding:13px 30px;font-family:inherit;letter-spacing:3px;cursor:pointer}
+button:hover{background:#c59b67;color:#080808}
+#fullscreenBtn{position:fixed;z-index:8;right:25px;bottom:22px;border-color:#777;color:#bbb;padding:9px 13px;font-size:10px}
+#bottomHint{position:fixed;z-index:5;bottom:25px;left:30px;color:#aaa;font-size:10px;letter-spacing:1px}
+#instrumentLabel{position:fixed;z-index:5;bottom:25px;left:50%;transform:translateX(-50%);font-size:12px;letter-spacing:3px;color:#e8c58f}
+@media(max-width:600px){.title{left:14px;top:17px;letter-spacing:1px}.status{right:14px;top:19px}#selector{top:17%;gap:7px}.instrument{min-height:90px}.instrument .hint{font-size:7px}#bottomHint{left:14px;bottom:17px;font-size:8px}#fullscreenBtn{right:12px;bottom:12px}#instrumentLabel{bottom:19px}}
+</style>
+</head>
+<body>
+<video id="video" autoplay muted playsinline></video><canvas id="canvas"></canvas>
+<div class="title">AIR INSTRUMENTS</div><div class="status" id="status">CAMERA OFF</div>
+<div id="selector">
+ <div class="instrument" data-instrument="piano"><div class="symbol">♬</div><div class="name">PIANO</div><div class="hint">HOVER TO SELECT</div></div>
+ <div class="instrument" data-instrument="guitar"><div class="symbol">♩</div><div class="name">GUITAR</div><div class="hint">HOVER TO SELECT</div></div>
+ <div class="instrument" data-instrument="drums"><div class="symbol">◉</div><div class="name">TABLA / DRUMS</div><div class="hint">HOVER TO SELECT</div></div>
+</div>
+<div id="bottomHint">MOVE INDEX FINGER OVER AN INSTRUMENT TO SELECT / DESELECT</div>
+<div id="instrumentLabel"></div>
+<button id="fullscreenBtn">FULLSCREEN</button>
+<div id="startScreen"><h1>AIR INSTRUMENTS</h1><p>PIANO · GUITAR · TABLA</p><button id="startBtn">START</button></div>
+<script>
+const video=document.getElementById('video'),canvas=document.getElementById('canvas'),ctx=canvas.getContext('2d');
+const statusText=document.getElementById('status'),startScreen=document.getElementById('startScreen'),startBtn=document.getElementById('startBtn');
+const cards=[...document.querySelectorAll('.instrument')],instrumentLabel=document.getElementById('instrumentLabel');
+let stream=null,hands=null,audioCtx=null,noiseBuffer=null,running=false,busy=false,animationId=null,selected=null;
+const fingerTips=[4,8,12,16,20],previous=new Map(),cooldowns=new Map(),lastHover=new Map();
+const names=['C4','C#4','D4','D#4','E4','F4','F#4','G4','G#4','A4','A#4','B4','C5'];
+const pianoFreq=[261.63,277.18,293.66,311.13,329.63,349.23,369.99,392,415.3,440,466.16,493.88,523.25];
+const guitarStrings=[{name:'E2',frequency:82.41},{name:'A2',frequency:110},{name:'D3',frequency:146.83},{name:'G3',frequency:196},{name:'B3',frequency:246.94},{name:'E4',frequency:329.63}];
+const connections=[[0,1],[1,2],[2,3],[3,4],[0,5],[5,6],[6,7],[7,8],[5,9],[9,10],[10,11],[11,12],[9,13],[13,14],[14,15],[15,16],[13,17],[17,18],[18,19],[19,20],[0,17]];
+function screenX(x){return (1-x)*innerWidth}
+function resize(){const d=Math.min(devicePixelRatio||1,2);canvas.width=innerWidth*d;canvas.height=innerHeight*d;ctx.setTransform(d,0,0,d,0,0)}
+addEventListener('resize',resize);resize();
+function initAudio(){if(audioCtx)return;audioCtx=new(window.AudioContext||window.webkitAudioContext)();noiseBuffer=audioCtx.createBuffer(1,audioCtx.sampleRate*2,audioCtx.sampleRate);let a=noiseBuffer.getChannelData(0);for(let i=0;i<a.length;i++)a[i]=Math.random()*2-1}
+function noise(volume,frequency,duration){if(!audioCtx||!noiseBuffer)return;let now=audioCtx.currentTime,s=audioCtx.createBufferSource(),f=audioCtx.createBiquadFilter(),g=audioCtx.createGain();s.buffer=noiseBuffer;f.type='bandpass';f.frequency.value=frequency;f.Q.value=1.2;g.gain.setValueAtTime(volume,now);g.gain.exponentialRampToValueAtTime(.001,now+duration);s.connect(f);f.connect(g);g.connect(audioCtx.destination);s.start(now);s.stop(now+duration)}
+function playPiano(i){if(!audioCtx)return;let now=audioCtx.currentTime,f=pianoFreq[i],master=audioCtx.createGain();master.gain.setValueAtTime(.0001,now);master.gain.exponentialRampToValueAtTime(.24,now+.012);master.gain.exponentialRampToValueAtTime(.0001,now+1.1);master.connect(audioCtx.destination);[[1,'triangle',.8,1.15],[2,'sine',.17,.75],[3,'sine',.05,.4]].forEach(([m,type,v,d])=>{let o=audioCtx.createOscillator(),g=audioCtx.createGain();o.type=type;o.frequency.value=f*m;g.gain.value=v;o.connect(g);g.connect(master);o.start(now);o.stop(now+d)});statusText.textContent='PIANO · '+names[i]}
+function playGuitar(si,fret){if(!audioCtx)return;let now=audioCtx.currentTime,f=guitarStrings[si].frequency*Math.pow(2,fret/12),master=audioCtx.createGain();master.gain.setValueAtTime(.0001,now);master.gain.exponentialRampToValueAtTime(.28,now+.008);master.gain.exponentialRampToValueAtTime(.1,now+.12);master.gain.exponentialRampToValueAtTime(.0001,now+1.8);master.connect(audioCtx.destination);[[1,1],[2,.38],[3,.17],[4,.08]].forEach(([m,v])=>{let o=audioCtx.createOscillator(),g=audioCtx.createGain();o.type='triangle';o.frequency.value=f*m;g.gain.value=v;o.connect(g);g.connect(master);o.start(now);o.stop(now+1.85)});statusText.textContent='GUITAR · '+guitarStrings[si].name+' · FRET '+fret}
+function playBayan(){let now=audioCtx.currentTime,o=audioCtx.createOscillator(),g=audioCtx.createGain();o.type='sine';o.frequency.setValueAtTime(155,now);o.frequency.exponentialRampToValueAtTime(75,now+.13);g.gain.setValueAtTime(.0001,now);g.gain.exponentialRampToValueAtTime(.9,now+.008);g.gain.exponentialRampToValueAtTime(.001,now+.65);o.connect(g);g.connect(audioCtx.destination);o.start(now);o.stop(now+.7);noise(.25,350,.12);statusText.textContent='TABLA · BAYAN'}
+function playDayan(){let now=audioCtx.currentTime,f=285;[ [1,.8],[1.48,.35],[2.1,.18],[3.2,.07] ].forEach(([m,v])=>{let o=audioCtx.createOscillator(),g=audioCtx.createGain();o.type='sine';o.frequency.value=f*m;g.gain.setValueAtTime(.0001,now);g.gain.exponentialRampToValueAtTime(v,now+.004);g.gain.exponentialRampToValueAtTime(.001,now+.42);o.connect(g);g.connect(audioCtx.destination);o.start(now);o.stop(now+.45)});noise(.2,1800,.055);statusText.textContent='TABLA · DAYAN'}
+function selectInstrument(name){selected=selected===name?null:name;cards.forEach(c=>c.classList.toggle('active',c.dataset.instrument===selected));instrumentLabel.textContent=selected?selected.toUpperCase()+' SELECTED':'';statusText.textContent=selected?selected.toUpperCase()+' READY':'SELECT AN INSTRUMENT';previous.clear();cooldowns.clear()}
+function drawHands(all){let h=innerHeight;all.forEach(hand=>{ctx.lineWidth=2;ctx.strokeStyle='rgba(255,255,255,.8)';connections.forEach(([a,b])=>{ctx.beginPath();ctx.moveTo(screenX(hand[a].x),hand[a].y*h);ctx.lineTo(screenX(hand[b].x),hand[b].y*h);ctx.stroke()});fingerTips.forEach(i=>{let p=hand[i];ctx.beginPath();ctx.arc(screenX(p.x),p.y*h,i===8?9:5,0,Math.PI*2);ctx.fillStyle=i===8?'#e8c58f':'#fff';ctx.shadowColor='#e8c58f';ctx.shadowBlur=i===8?18:7;ctx.fill();ctx.shadowBlur=0})})}
+function drawPiano(){let w=innerWidth,h=innerHeight,left=w*.08,right=w*.92,top=h*.57,bottom=h*.9;let whites=[0,2,4,5,7,9,11,12],black=[1,3,6,8,10];ctx.fillStyle='rgba(0,0,0,.55)';ctx.fillRect(left,top,right-left,bottom-top);whites.forEach((n,j)=>{let x=left+j*(right-left)/8,kw=(right-left)/8;ctx.fillStyle='#eee';ctx.fillRect(x,top,kw-2,bottom-top);ctx.fillStyle='#333';ctx.font='11px Courier New';ctx.textAlign='center';ctx.fillText(names[n],x+kw/2,bottom-12)});black.forEach(n=>{let j=whites.filter(v=>v<n).length,x=left+j*(right-left)/8;ctx.fillStyle='#17151c';ctx.fillRect(x-12,top,24,(bottom-top)*.62)})}
+function drawGuitar(){let w=innerWidth,h=innerHeight,top=h*.57,bottom=h*.9,left=w*.07,right=w*.93,spacing=(bottom-top)/5;ctx.fillStyle='rgba(0,0,0,.45)';ctx.fillRect(left,top-22,right-left,bottom-top+44);for(let i=0;i<=13;i++){let x=left+(right-left)*i/13;ctx.beginPath();ctx.moveTo(x,top-18);ctx.lineTo(x,bottom+18);ctx.strokeStyle=i===0?'#ddd':'#ffffff35';ctx.lineWidth=i===0?3:1;ctx.stroke()}guitarStrings.forEach((s,i)=>{let y=top+spacing*i;ctx.beginPath();ctx.moveTo(left,y);ctx.lineTo(right,y);ctx.strokeStyle='#eee';ctx.lineWidth=1+i*.2;ctx.stroke();ctx.fillStyle='#fff';ctx.font='12px Courier New';ctx.fillText(s.name,12,y+4)})}
+function getDrums(){let r=Math.min(innerWidth*.155,innerHeight*.19);return [{x:innerWidth*.34,y:innerHeight*.69,r,name:'BAYAN'},{x:innerWidth*.68,y:innerHeight*.69,r:r*.88,name:'DAYAN'}]}
+function drawTablaOne(d){let{x,y,r}=d;ctx.save();let g=ctx.createRadialGradient(x-r*.1,y-r*.2,r*.1,x,y,r);g.addColorStop(0,'#e5c18f');g.addColorStop(.7,'#a76d40');g.addColorStop(1,'#422619');ctx.beginPath();ctx.ellipse(x,y,r,r*.83,0,0,Math.PI*2);ctx.fillStyle=g;ctx.fill();ctx.lineWidth=7;ctx.strokeStyle='#d2ad78';ctx.stroke();ctx.beginPath();ctx.ellipse(x,y,r*.87,r*.72,0,0,Math.PI*2);ctx.fillStyle='#ead5ae';ctx.fill();ctx.strokeStyle='#8b6241';ctx.lineWidth=2;ctx.stroke();ctx.beginPath();ctx.ellipse(x,y,r*.34,r*.3,0,0,Math.PI*2);ctx.fillStyle='#171514';ctx.fill();ctx.font='12px Courier New';ctx.textAlign='center';ctx.fillStyle='#fff';ctx.fillText(d.name,x,y+r+25);ctx.restore()}
+function drawInstrument(){if(!selected)return;if(selected==='piano')drawPiano();if(selected==='guitar')drawGuitar();if(selected==='drums')getDrums().forEach(drawTablaOne)}
+function onResults(results){ctx.clearRect(0,0,innerWidth,innerHeight);drawInstrument();let all=results.multiHandLandmarks||[];drawHands(all);if(!all.length){statusText.textContent=selected?selected.toUpperCase()+' · SHOW HANDS':'MOVE HAND TO SELECT';previous.clear();return}
+const now=performance.now(),tip=all[0][8],hx=screenX(tip.x),hy=tip.y*innerHeight;
+cards.forEach(card=>{let r=card.getBoundingClientRect(),inside=hx>=r.left&&hx<=r.right&&hy>=r.top&&hy<=r.bottom;card.classList.toggle('hover',inside);let key=card.dataset.instrument;if(inside){let t=lastHover.get(key)||now;if(!lastHover.has(key))lastHover.set(key,now);if(now-t>850){selectInstrument(key);lastHover.set(key,now+100000)}}else lastHover.delete(key)});
+if(!selected){previous.clear();return}
+all.forEach((landmarks,handIndex)=>{fingerTips.forEach((tipIndex,fi)=>{let p=landmarks[tipIndex],id=handIndex+'-'+fi,x=screenX(p.x),y=p.y*innerHeight,old=previous.get(id),last=cooldowns.get(id)||0;if(old){let down=y-old.y;if(selected==='piano'&&down>10&&now-last>180&&y>innerHeight*.53&&y<innerHeight*.94){let i=Math.max(0,Math.min(12,Math.floor((1-p.x)*13)));playPiano(i);cooldowns.set(id,now)}
+if(selected==='guitar'&&down>innerHeight*.025&&now-last>160&&y>innerHeight*.55&&y<innerHeight*.93){let si=Math.max(0,Math.min(5,Math.round((y-innerHeight*.57)/(innerHeight*.33/5)))),fret=Math.max(0,Math.min(12,Math.floor((x-innerWidth*.07)/(innerWidth*.86)*13)));playGuitar(si,fret);cooldowns.set(id,now)}
+if(selected==='drums'&&down>9&&now-last>190){let d=getDrums().find(d=>Math.hypot(x-d.x,y-d.y)<d.r*.88);if(d){d.name==='BAYAN'?playBayan():playDayan();cooldowns.set(id,now)}}}
+previous.set(id,{x,y})})})}
+async function processFrames(){if(!running)return;if(video.readyState>=2&&hands&&!busy){busy=true;try{await hands.send({image:video})}catch(e){console.error(e)}busy=false}if(running)animationId=requestAnimationFrame(processFrames)}
+async function start(){startBtn.disabled=true;statusText.textContent='STARTING CAMERA';try{initAudio();if(audioCtx.state==='suspended')await audioCtx.resume();stream=await navigator.mediaDevices.getUserMedia({audio:false,video:{facingMode:'user',width:{ideal:1280},height:{ideal:720}}});video.srcObject=stream;await video.play();hands=new Hands({locateFile:f=>`https://cdn.jsdelivr.net/npm/@mediapipe/hands/${f}`});hands.setOptions({maxNumHands:2,modelComplexity:1,minDetectionConfidence:.65,minTrackingConfidence:.6});hands.onResults(onResults);running=true;startScreen.style.display='none';statusText.textContent='MOVE HAND TO SELECT';resize();animationId=requestAnimationFrame(processFrames)}catch(e){console.error(e);statusText.textContent='CAMERA ERROR · '+e.message;startBtn.disabled=false;if(stream)stream.getTracks().forEach(t=>t.stop())}}
+function stop(){running=false;cancelAnimationFrame(animationId);if(stream)stream.getTracks().forEach(t=>t.stop());stream=null;if(hands)hands.close();hands=null;video.srcObject=null;previous.clear();startScreen.style.display='flex';startBtn.disabled=false;statusText.textContent='CAMERA OFF';ctx.clearRect(0,0,innerWidth,innerHeight)}
+startBtn.addEventListener('click',start);
+document.getElementById('fullscreenBtn').addEventListener('click',async()=>{try{if(!document.fullscreenElement)await document.documentElement.requestFullscreen();else await document.exitFullscreen()}catch(e){console.error(e)}});
+addEventListener('keydown',e=>{if(e.key==='Escape'&&running)stop()});
+addEventListener('beforeunload',()=>{if(stream)stream.getTracks().forEach(t=>t.stop());if(audioCtx)audioCtx.close()});
+</script>
+</body>
+</html>
